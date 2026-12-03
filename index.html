@@ -102,6 +102,11 @@ label{font-weight:900;color:#67617e}.rows>div{border-bottom:1px dashed #e8e3f0;p
 @media(max-width:650px){header{gap:9px;padding:11px 12px}.brand{font-size:17px}.brand svg{width:41px;height:41px}.brand small{font-size:10px}main{padding:15px 13px 50px}.chip{font-size:11px;padding:5px 8px}.hero{padding:20px;min-height:170px}.hero h1{font-size:25px}.hero-art{font-size:64px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.grid.two{grid-template-columns:1fr}.val{padding:15px;min-height:128px}.val .v{font-size:28px}.val .t{font-size:12px}.card{border-radius:20px}.menu{min-height:138px;padding:17px}.menu svg{width:65px;height:65px}.menu b{font-size:20px}.menu:after{font-size:18px}.stopwatch .time{font-size:30px}}
 @media(max-width:380px){.hero-art{font-size:46px}.hero{padding:15px}.val .v{font-size:24px}.menu svg{width:54px;height:54px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}
+/* Trainer Balon: indikator pembacaan langsung / hasil akhir. */
+.balon-result-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:12px 0 16px;padding:13px 16px;border:1px solid #eee9f5;border-radius:18px;background:#fff}
+.balon-result-bar .hint{margin:5px 0 0}
+#v-balon .balon-held .val{border:1px solid #e4d8f7}
+#btnResetBalon{white-space:nowrap}
 </style>
 </head>
 <body>
@@ -146,10 +151,17 @@ label{font-weight:900;color:#67617e}.rows>div{border-bottom:1px dashed #e8e3f0;p
 <section class="view" id="v-balon">
   <div class="bar"><button class="back" onclick="go('dash')">← Dashboard</button></div>
   <h1>🎈 Eksperimen Balon Ceria</h1>
-  <p class="sub">Nyalakan pompa lalu amati perubahan tekanan udara.</p>
-  <div class="grid">
-    <div class="card val c-pink"><div class="t">🌬 Tekanan udara</div><span class="v" data-k="bme.p" data-d="1">—</span><span class="u">hPa</span></div>
-    <div class="card val c-teal"><div class="t">🌡 Suhu</div><span class="v" data-k="bme.t" data-d="1">—</span><span class="u">°C</span></div>
+  <p class="sub">Nyalakan pompa dan amati sensor. Saat pompa mati, hasil terakhir ditahan otomatis agar mudah dicatat.</p>
+  <div class="grid" id="balonValues">
+    <div class="card val c-pink"><div class="t">🌬 Tekanan udara</div><span class="v" id="balonPressure">—</span><span class="u">hPa</span></div>
+    <div class="card val c-teal"><div class="t">🌡 Suhu</div><span class="v" id="balonTemperature">—</span><span class="u">°C</span></div>
+  </div>
+  <div class="balon-result-bar">
+    <div>
+      <span class="pill" id="balonResultState" role="status">Menunggu data</span>
+      <div class="hint" id="balonResultHint">Nilai sensor akan muncul saat data diterima.</div>
+    </div>
+    <button class="b-purple" id="btnResetBalon" type="button" disabled>↺ Reset Hasil</button>
   </div>
   <div class="card c-green" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center;gap:14px">
     <div><h2 style="margin:0">💨 Pompa udara</h2><div class="hint" style="margin:0">Mati otomatis setelah <span id="pumpMax">120</span> detik</div></div>
@@ -162,7 +174,7 @@ label{font-weight:900;color:#67617e}.rows>div{border-bottom:1px dashed #e8e3f0;p
       <div class="hint" id="pumpTimerState" style="margin:0">Stopwatch mulai saat pompa menyala.</div>
     </div>
     <div class="sw-actions">
-      <button class="b-orange ctl" id="btnResetStopwatch" type="button">↺ Reset</button>
+      <button class="b-orange ctl" id="btnResetStopwatch" type="button">↺ Reset Waktu</button>
     </div>
   </div>
 </section>
@@ -315,6 +327,54 @@ function resetPumpStopwatch(){
 
 const get=(o,p)=>p.split('.').reduce((a,k)=>a==null?null:a[k],o);
 const fmt=(v,d=0,s=1)=>(v==null||isNaN(v))?'—':(Number(v)*s).toFixed(d);
+// Hanya Trainer Balon yang menahan hasil; data-k di halaman lain tetap live.
+let balonPrevPump=null,balonLastOn=null,balonLive=null,balonHeld=null;
+function balonSample(t){
+  const safe=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
+  const valid=t.sensors?.bme!==false;
+  return {p:valid?safe(t.bme?.p):null,temp:valid?safe(t.bme?.t):null,receivedAt:Date.now()};
+}
+function updateBalonResult(t){
+  balonLive=balonSample(t);
+  // Status harus berasal dari telemetry ESP32, bukan klik tombol web.
+  if(typeof t.pump==='boolean'){
+    if(t.pump){
+      if(balonPrevPump!==true){balonHeld=null;balonLastOn=null;}
+      balonLastOn=balonLive;
+    }else if(balonPrevPump===true){
+      // Ambil paket terakhir saat ON, sebelum tekanan dapat turun setelah OFF.
+      balonHeld=balonLastOn;
+      balonLastOn=null;
+    }
+    balonPrevPump=t.pump;
+  }
+  renderBalonResult();
+}
+function renderBalonResult(){
+  const sample=balonHeld||balonLive;
+  const state=$('#balonResultState'),hint=$('#balonResultHint');
+  $('#balonPressure').textContent=fmt(sample?.p,1);
+  $('#balonTemperature').textContent=fmt(sample?.temp,1);
+  $('#balonValues').classList.toggle('balon-held',!!balonHeld);
+  $('#btnResetBalon').disabled=!balonHeld;
+  const fresh=mqttUp&&devOnline&&lastTel>0&&Date.now()-lastTel<=6000;
+  if(balonHeld){
+    state.className='pill ok';state.textContent='🔒 Hasil ditahan';
+    hint.textContent='Sampel terakhir saat pompa ON · '+new Date(balonHeld.receivedAt).toLocaleTimeString('id-ID')+'. Catat hasil, lalu tekan Reset Hasil.'+
+      (balonHeld.p===null||balonHeld.temp===null?' Sebagian data sensor tidak tersedia.':'');
+  }else if(!fresh){
+    state.className='pill';state.textContent=sample?'Data tertunda':'Menunggu data';
+    hint.textContent='Menunggu data terbaru dari ESP32.';
+  }else{
+    state.className='pill ok';state.textContent=balonPrevPump===true?'● Pengukuran berlangsung':'● Real-time';
+    hint.textContent=balonPrevPump===true?'Nilai diperbarui selama pompa menyala.':'Nyalakan pompa untuk memulai percobaan.';
+  }
+}
+function resetBalonResult(){
+  // Reset tampilan saja: tidak menolkan sensor atau mengubah pompa/stopwatch.
+  balonHeld=null;
+  renderBalonResult();
+}
 const num=(v,d=3)=>{const n=+v;return isFinite(n)?(Math.abs(n)>=1e6||(n!==0&&Math.abs(n)<0.01)?n.toExponential(2):+n.toFixed(d)):'—'};
 function toast(m,e){const d=document.createElement('div');if(e)d.className='e';d.textContent=m;$('#toast').appendChild(d);setTimeout(()=>d.remove(),4500)}
 function log(m,c){const d=document.createElement('div');d.textContent=new Date().toLocaleTimeString('id-ID')+'  '+m;if(c)d.className=c;$('#log').prepend(d);while($('#log').children.length>100)$('#log').lastChild.remove()}
@@ -366,6 +426,7 @@ function renderTel(t){
   $('#wSsid').textContent=t.wifi.ssid||'—';
   $('#iUp').textContent=fmtUp(t.up);
   $('#swPump').classList.toggle('on',!!t.pump);
+  updateBalonResult(t);
   updatePumpStopwatch(t);
   pumpPending=false;
   // Reset dinyatakan selesai setelah telemetry menunjukkan nilai baru (event bisa datang lebih dulu).
@@ -390,8 +451,9 @@ function refreshUI(){const on=mqttUp&&devOnline;document.querySelectorAll('.ctl'
   $('#btnServoNaik').disabled=!on;
   $('#btnServoTurun').disabled=!on;
   renderStopwatch();
+  renderBalonResult();
 }
-setInterval(()=>{if(devOnline&&Date.now()-lastTel>6000)chip('#chipDev','warn','Alat: data tertunda')},2000);
+setInterval(()=>{if(devOnline&&Date.now()-lastTel>6000)chip('#chipDev','warn','Alat: data tertunda');renderBalonResult()},2000);
 
 /* ---- perhitungan ---- */
 const getMass=()=>{if(!tel||tel.load.g==null){toast('Belum ada data massa dari load cell.',true);return null}return tel.load.g};
@@ -431,6 +493,7 @@ $('#swPump').onclick=()=>{
   }
 };
 $('#btnResetStopwatch').onclick=resetPumpStopwatch;
+$('#btnResetBalon').onclick=resetBalonResult;
 pumpWatchInterval=setInterval(renderStopwatch,100);
 renderStopwatch();
 $('#btnServoNaik').onclick=()=>send('servo_move','naik');
@@ -455,8 +518,10 @@ $('#btnWifi').onclick=()=>{const ssid=$('#newSsid').value.trim(),pass=$('#newPas
 
 /* ---- mulai ---- */
 $('#btnConn').onclick=()=>{
+  const oldSource=cfg.host+'|'+cfg.port+'|'+cfg.base;
   cfg={host:$('#cHost').value.trim(),port:+$('#cPort').value,user:$('#cUser').value.trim(),pass:$('#cPass').value,base:$('#cBase').value.trim().replace(/\/+$/,'')};
   if(!cfg.host||!(cfg.port>0)||!cfg.user||!cfg.pass||!cfg.base){$('#connErr').textContent='Lengkapi semua kolom koneksi dengan benar.';return}
+  if(oldSource!==cfg.host+'|'+cfg.port+'|'+cfg.base){balonPrevPump=null;balonLastOn=null;balonLive=null;balonHeld=null;lastTel=0;tel=null;renderBalonResult();}
   try{localStorage.setItem(KEY,JSON.stringify(cfg))}catch(e){}
   connect();
 };
